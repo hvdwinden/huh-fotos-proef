@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="nl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<title>HUH · hardlooprondje</title>
+<!--
+  Kijkpagina van "HUH met foto's delen" (proef). Leest data.json uit dezelfde map: titel, start, meters,
+  seconden, route (zonder de eerste en laatste 200 m) en foto's met hun plek op de route.
+  ../s/ wordt vervangen door de map met leaflet/ en fonts/. Bron: tools/fotodelen in de HUH-repo.
+-->
+<link rel="stylesheet" href="../s/leaflet/leaflet.min.css">
+<link rel="stylesheet" href="../s/fonts/fonts.css">
+<style>
+html,body{margin:0;height:100%;font-family:Figtree,system-ui,sans-serif;background:#e9e4da}
+#map{position:absolute;inset:0}
+.card{position:absolute;left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom));z-index:500;max-width:460px;margin:0 auto;
+  background:#fbf8f2;color:#10141a;border-radius:22px;padding:16px 18px 12px;box-shadow:0 10px 30px rgba(0,0,0,.25)}
+.top{display:flex;justify-content:space-between;font:700 11px/1 Figtree,sans-serif;letter-spacing:.14em;text-transform:uppercase;color:#6b6f78}
+.top b{color:#ff4a1c}
+h1{font:800 30px/1 'Big Shoulders Display',sans-serif;text-transform:uppercase;margin:8px 0 12px;overflow-wrap:anywhere}
+.facts{display:flex;justify-content:space-between;border-top:1px solid rgba(0,0,0,.1);padding-top:12px}
+.facts span{font:600 12px/1.2 Figtree,sans-serif;color:#6b6f78}
+.facts b{display:block;font:900 30px/1 'Big Shoulders Display',sans-serif;color:#10141a}
+.strip{display:flex;gap:8px;overflow-x:auto;margin:14px -18px 0;padding:0 18px 4px;scrollbar-width:none}
+.strip::-webkit-scrollbar{display:none}
+.strip button{flex:0 0 auto;width:64px;height:64px;border:0;padding:0;border-radius:12px;overflow:hidden;background:#ddd;cursor:pointer}
+.strip img{width:100%;height:100%;object-fit:cover;display:block}
+.foot{margin-top:10px;font:500 11px/1.3 Figtree,sans-serif;color:#8a8e96;text-align:center}
+.attr{position:absolute;top:calc(6px + env(safe-area-inset-top));right:8px;z-index:500;font:500 10px/1 Figtree,sans-serif;background:rgba(255,255,255,.75);padding:3px 6px;border-radius:6px}
+.attr a{color:#444}
+.pin{width:44px;height:44px;border-radius:50%;border:3px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,.4);overflow:hidden;background:#ccc}
+.pin img{width:100%;height:100%;object-fit:cover;display:block}
+.pin.on{border-color:#ff4a1c}
+#lb{position:fixed;inset:0;z-index:1000;background:rgba(10,12,16,.94);display:none;align-items:center;justify-content:center;touch-action:pan-y}
+#lb.open{display:flex}
+#lb img{max-width:100%;max-height:100%;object-fit:contain}
+#lb .x,#lb .nav{position:absolute;border:0;background:rgba(255,255,255,.14);color:#fff;font:700 22px/1 Figtree,sans-serif;border-radius:99px;width:44px;height:44px;cursor:pointer}
+#lb .x{top:calc(12px + env(safe-area-inset-top));right:12px}
+#lb .nav{top:50%;margin-top:-22px}
+#lb .prev{left:10px} #lb .next{right:10px}
+#lb .cap{position:absolute;left:0;right:0;bottom:calc(14px + env(safe-area-inset-bottom));text-align:center;color:#ddd;font:600 13px/1.3 Figtree,sans-serif}
+.facts i{font-style:normal}
+</style></head>
+<body>
+<div id="map"></div>
+<div class="attr">© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a></div>
+<div class="card" id="card">
+  <div class="top"><span id="date"></span><b>HUH</b></div>
+  <h1 id="title"></h1>
+  <div class="facts"><span><b id="km"></b><i data-t="km">km</i></span><span><b id="time"></b><i data-t="time">tijd</i></span><span><b id="pace"></b><i data-t="pace">min/km</i></span></div>
+  <div class="strip" id="strip"></div>
+  <div class="foot" data-t="foot">Gelopen met HUH, de hardloopcoach. Begin en eind van de route zijn weggelaten.</div>
+</div>
+<div id="lb"><img id="lbimg" alt=""><button class="x" aria-label="Sluiten">×</button><button class="nav prev" aria-label="Vorige">‹</button><button class="nav next" aria-label="Volgende">›</button><div class="cap" id="lbcap"></div></div>
+<script src="../s/leaflet/leaflet.min.js"></script>
+<script>
+'use strict';
+const TXT = {
+  nl: { time: 'tijd', pace: 'min/km', km: 'km', gone: 'Deze training is er niet (meer)', goneSub: 'Gedeelde trainingen blijven 30 dagen staan.',
+        foot: 'Gelopen met HUH, de hardloopcoach. Begin en eind van de route zijn weggelaten.', at: 'bij km', guess: '(geschat)', before: 'vóór de start', after: 'na afloop', noSpot: '' },
+  en: { time: 'time', pace: 'min/km', km: 'km', gone: 'This run is not here (anymore)', goneSub: 'Shared runs stay online for 30 days.',
+        foot: 'Run with HUH, the running coach. Start and end of the route are left out.', at: 'at km', guess: '(estimated)', before: 'before the start', after: 'afterwards', noSpot: '' },
+};
+const clock = (s) => { s = Math.round(s); const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, x = String(s % 60).padStart(2, '0');
+  return h ? `${h}:${String(m).padStart(2, '0')}:${x}` : `${m}:${x}`; };
+let lang = (navigator.language || 'nl').startsWith('nl') ? 'nl' : 'en';
+const T = () => TXT[lang];
+const map = L.map('map', { zoomControl: false, attributionControl: false });
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 }).addTo(map);
+const $ = (id) => document.getElementById(id);
+
+function dist(a, b) { // meter, voor "bij km"
+  const k = Math.cos(a[0] * Math.PI / 180) * 111320;
+  return Math.hypot((b[1] - a[1]) * k, (b[0] - a[0]) * 111320);
+}
+
+function show(d) {
+  lang = d.taal === 'en' ? 'en' : (d.taal === 'nl' ? 'nl' : lang);
+  const loc = lang === 'nl' ? 'nl-NL' : 'en-GB', dec = (n) => n.toLocaleString(loc, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const day = new Date(d.start);
+  $('date').textContent = `${day.toLocaleDateString(loc, { weekday: 'short', day: 'numeric', month: 'short', year: day.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' })} · ${day.toLocaleTimeString(loc, { hour: '2-digit', minute: '2-digit' })}`;
+  $('title').textContent = d.titel;
+  document.title = `${d.titel} · HUH`;
+  $('km').textContent = dec(d.meters / 1000);
+  $('time').textContent = clock(d.seconden);
+  $('pace').textContent = clock(d.seconden / (d.meters / 1000));
+  const pts = d.route;
+  const line = L.polyline(pts, { color: '#ff4a1c', weight: 6, opacity: 0.95, lineCap: 'round', lineJoin: 'round' }).addTo(map);
+  L.circleMarker(pts[0], { radius: 7, color: '#ff4a1c', weight: 3, fillColor: '#fff', fillOpacity: 1 }).addTo(map);
+  L.circleMarker(pts[pts.length - 1], { radius: 7, color: '#fff', weight: 3, fillColor: '#10141a', fillOpacity: 1 }).addTo(map);
+
+  // Afstand langs de route per punt, om "bij km 3,2" te kunnen zeggen.
+  const along = [0];
+  for (let i = 1; i < pts.length; i++) along.push(along[i - 1] + dist(pts[i - 1], pts[i]));
+  const kmAt = (p) => { let best = Infinity, at = 0; pts.forEach((q, i) => { const x = dist(p, q); if (x < best) { best = x; at = along[i]; } });
+    return (at + 200) / 1000; };
+
+  const photos = d.fotos || [];
+  const pins = [];
+  let cur = -1;
+  const strip = $('strip');
+  if (!photos.length) strip.remove();
+  photos.forEach((f, i) => {
+    const b = document.createElement('button');
+    b.innerHTML = `<img src="${f.klein}" alt="" loading="lazy">`;
+    b.onclick = () => open(i);
+    strip.appendChild(b);
+    if (f.plek) {
+      const m = L.marker(f.plek, { icon: L.divIcon({ className: '', html: `<div class="pin"><img src="${f.klein}" alt=""></div>`, iconSize: [44, 44], iconAnchor: [22, 22] }) }).addTo(map);
+      m.on('click', () => open(i));
+      pins[i] = m;
+    }
+  });
+  const lb = $('lb'), img = $('lbimg');
+  function open(i) {
+    cur = (i + photos.length) % photos.length;
+    const f = photos[cur];
+    img.src = f.groot;
+    const when = f.genomen ? new Date(f.genomen).toLocaleTimeString(loc, { hour: '2-digit', minute: '2-digit' }) : '';
+    const where = f.plek ? `${T().at} ${kmAt(f.plek).toLocaleString(loc, { maximumFractionDigits: 1 })}${f.hoe === 'tijd' ? ' ' + T().guess : ''}`
+      : f.genomen && f.genomen < d.start ? T().before : f.genomen > d.start + d.seconden * 1000 ? T().after : T().noSpot;
+    $('lbcap').textContent = [`${cur + 1}/${photos.length}`, when, where].filter(Boolean).join(' · ');
+    lb.classList.add('open');
+    pins.forEach((m, j) => m && m.getElement() && m.getElement().firstChild.classList.toggle('on', j === cur));
+    if (f.plek) map.panTo(f.plek);
+  }
+  const close = () => { lb.classList.remove('open'); img.src = ''; };
+  lb.querySelector('.x').onclick = close;
+  lb.querySelector('.prev').onclick = (e) => { e.stopPropagation(); open(cur - 1); };
+  lb.querySelector('.next').onclick = (e) => { e.stopPropagation(); open(cur + 1); };
+  img.onclick = (e) => e.stopPropagation();
+  lb.onclick = close;
+  addEventListener('keydown', (e) => { if (!lb.classList.contains('open')) return;
+    if (e.key === 'Escape') close(); else if (e.key === 'ArrowLeft') open(cur - 1); else if (e.key === 'ArrowRight') open(cur + 1); });
+  let sx = null;
+  lb.addEventListener('touchstart', (e) => { sx = e.touches[0].clientX; }, { passive: true });
+  lb.addEventListener('touchend', (e) => { if (sx === null) return; const dx = e.changedTouches[0].clientX - sx; sx = null;
+    if (Math.abs(dx) > 50) open(cur + (dx < 0 ? 1 : -1)); });
+
+  const fit = () => map.fitBounds(line.getBounds(), { paddingTopLeft: [30, 50], paddingBottomRight: [30, $('card').offsetHeight + 40] });
+  fit(); addEventListener('resize', fit);
+}
+
+fetch('data.json', { cache: 'no-cache' }).then((r) => { if (!r.ok) throw new Error(r.status); return r.json(); }).then(show).catch(() => {
+  map.setView([52.1, 5.3], 7);
+  $('card').innerHTML = `<div class="top"><span></span><b>HUH</b></div><h1>${T().gone}</h1><div class="foot" style="text-align:left;font-size:14px">${T().goneSub}</div>`;
+}).finally(() => {
+  document.documentElement.lang = lang;
+  document.querySelectorAll('[data-t]').forEach((el) => { el.textContent = T()[el.dataset.t]; });
+});
+</script>
+</body></html>
